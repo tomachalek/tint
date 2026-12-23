@@ -1,0 +1,21 @@
+# binaries and build artifacts
+/tint
+/tint-select
+*.test
+*.out
+internal/gpu/libtintcuda.a
+
+# corpora, prepared data, checkpoints and run outputs (large / local)
+*.vert
+*.vert.gz
+*.ckpt
+/bard/
+/runs/*
+!/runs/night-train.sh
+!/runs/big-train.sh
+!/runs/cpuload.py
+!/runs/cyber.txt
+
+# local tool state
+.claude/
+nohup.out

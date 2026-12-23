@@ -1,0 +1,39 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"image"
+	"os"
+	"strings"
+
+	"tint/internal/gui"
+)
+
+func cmdGUI(args []string) error {
+	fs := flag.NewFlagSet("gui", flag.ExitOnError)
+	var o gui.Options
+	fs.StringVar(&o.Checkpoint, "m", "model.ckpt", "checkpoint (created by training from the GUI if missing)")
+	fs.StringVar(&o.DataDir, "data", "", "data directory (default: from the checkpoint)")
+	fs.StringVar(&o.Preset, "preset", "small", "model size if no checkpoint exists yet: tiny | small | base")
+	fs.StringVar(&o.Prompt, "prompt", "", "initial prompt")
+	threadsFlag(fs)
+	steerFiles := fs.String("steer", "", "comma separated steering vector files to preload")
+	snapshot := fs.String("snapshot", "", "render all tabs offscreen into PNGs in this directory and exit")
+	snapGen := fs.Int("snapshot-gen", 30, "tokens to generate before taking snapshots")
+	snapTrain := fs.Duration("snapshot-train", 0, "train this long before taking snapshots")
+	snapRL := fs.Int("snapshot-rl", 0, "run this many lexicon RL updates before taking snapshots")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: tint gui [-m model.ckpt] [-data dir] [flags]")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if *steerFiles != "" {
+		o.SteerFiles = strings.Split(*steerFiles, ",")
+	}
+	if *snapshot != "" {
+		return gui.Snapshot(o, *snapshot, image.Pt(1360, 1300),
+			gui.SnapshotOptions{Gen: *snapGen, Train: *snapTrain, RLSteps: *snapRL})
+	}
+	return gui.Run(o)
+}
