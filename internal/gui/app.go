@@ -25,6 +25,7 @@ import (
 	"tint/internal/bpe"
 	"tint/internal/data"
 	"tint/internal/model"
+	"tint/internal/modelpkg"
 	"tint/internal/steer"
 )
 
@@ -57,6 +58,7 @@ type App struct {
 	base   *model.Model // current working weights (never used concurrently)
 	cfg    model.Config
 	ck     model.Checkpoint
+	pkg    *modelpkg.Package // nil unless a package was loaded
 	wk     *worker
 	an     *Analysis
 	status string
@@ -114,30 +116,31 @@ func Run(o Options) error {
 func (a *App) load() error {
 	o := &a.opts
 	var m *model.Model
+	var tok *bpe.Tokenizer
 	if o.Checkpoint != "" {
 		if _, err := os.Stat(o.Checkpoint); err == nil {
-			ck, p, _, err := model.Load(o.Checkpoint)
+			l, err := modelpkg.Load(o.Checkpoint, o.DataDir)
 			if err != nil {
 				return err
 			}
-			a.ck = ck
-			m = model.FromParams(ck.Config, p)
-			if o.DataDir == "" {
-				o.DataDir = ck.DataDir
-			}
+			a.ck, m, tok, a.pkg = l.Ckpt, l.Model, l.Tok, l.Pkg
+			o.DataDir = l.DataDir // empty for a package without -data
 		} else {
 			fmt.Fprintf(os.Stderr, "gui: checkpoint %s not found — starting with an UNTRAINED model (use -m to load a trained one)\n", o.Checkpoint)
 		}
 	}
-	if o.DataDir == "" {
-		return fmt.Errorf("gui: no data directory (give -data or a checkpoint that records it)")
-	}
-	tok, err := bpe.Load(filepath.Join(o.DataDir, data.TokenizerFile))
-	if err != nil {
-		return err
+	if tok == nil {
+		if o.DataDir == "" {
+			return fmt.Errorf("gui: no data directory (give -data or a checkpoint that records it)")
+		}
+		var err error
+		if tok, err = bpe.Load(filepath.Join(o.DataDir, data.TokenizerFile)); err != nil {
+			return err
+		}
 	}
 	a.tok = tok
 	if m == nil {
+		var err error
 		// no checkpoint yet: show a freshly initialised (untrained) model
 		cfg, ok := model.Presets[o.Preset]
 		if !ok {
@@ -150,8 +153,6 @@ func (a *App) load() error {
 		}
 		a.ck = model.Checkpoint{Config: cfg, TokHash: tok.Hash(), DataDir: o.DataDir}
 		a.status = "untrained model — open the Training tab and press Start"
-	} else if a.ck.TokHash != "" && a.ck.TokHash != tok.Hash() {
-		return fmt.Errorf("gui: tokenizer in %s does not match the checkpoint", o.DataDir)
 	}
 	a.base = m
 	a.cfg = m.Cfg
@@ -170,14 +171,52 @@ func (a *App) load() error {
 	}
 	a.genLen = newSlider(1, 200, 40)
 	a.page.Axis = layout.Vertical
+	if a.pkg != nil { // the package's recommended settings and first example prompt
+		d := a.pkg.Manifest.Defaults
+		if d.Temperature != nil {
+			a.temp.Set(*d.Temperature)
+		}
+		if d.TopK != nil {
+			a.topk.Set(float32(*d.TopK))
+		}
+		if d.NoRepeat != nil {
+			a.noRepeat.Set(float32(*d.NoRepeat))
+		}
+		if o.Prompt == "" && len(a.pkg.Manifest.Prompts) > 0 {
+			o.Prompt = a.pkg.Manifest.Prompts[0]
+		}
+	}
 	a.editor.SetText(o.Prompt)
 	a.pred.init(a)
 	a.att.init(a)
 	a.neur.init(a)
 	a.trn.init(a)
 	a.str.init(a)
+	if a.pkg != nil { // packaged steering vectors, switched off, at their recommended strength
+		for _, s := range a.pkg.Manifest.Steer {
+			v, err := a.pkg.SteerVector(s.Name)
+			if err != nil {
+				return err
+			}
+			it := a.str.addVector(v)
+			it.label = s.Name // the package's short name instead of the set specs
+			if s.Description != "" {
+				it.label += ": " + s.Description
+			}
+			it.on.Value = false
+			if s.Alpha != 0 {
+				it.alpha.Set(s.Alpha)
+			}
+		}
+	}
 	for _, f := range o.SteerFiles {
-		v, err := steer.LoadVector(f)
+		var v *steer.Vector
+		var err error
+		if _, serr := os.Stat(f); serr != nil && a.pkg != nil {
+			v, err = a.pkg.SteerVector(f)
+		} else {
+			v, err = steer.LoadVector(f)
+		}
 		if err != nil {
 			return err
 		}

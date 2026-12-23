@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"tint/internal/data"
 	"tint/internal/kern"
 	"tint/internal/model"
+	"tint/internal/modelpkg"
 	"tint/internal/train"
 	"tint/internal/vert"
 )
@@ -33,7 +33,8 @@ commands:
   prep         vertical file(s) -> tokenizer + token shards
   train        train (or fine-tune) a model
   gen          generate a continuation of a prompt
-  info         show checkpoint / data directory information
+  info         show checkpoint / package / data directory information
+  pack         pack a model into a single file (.tint) with everything needed to run it
   steer        compute an activation steering vector from two document sets
   rl           steer the model with reinforcement learning (REINFORCE + KL)
   gui          interactive visual explorer
@@ -66,6 +67,8 @@ func main() {
 		err = cmdGen(args)
 	case "info":
 		err = cmdInfo(args)
+	case "pack":
+		err = cmdPack(args)
 	case "steer":
 		err = cmdSteer(args)
 	case "rl":
@@ -152,7 +155,7 @@ func trainFlags(fs *flag.FlagSet, o *train.Options) {
 	fs.StringVar(&o.DataDir, "data", "data", "data directory (from tint prep)")
 	fs.StringVar(&o.Checkpoint, "o", "model.ckpt", "checkpoint path")
 	fs.BoolVar(&o.Resume, "resume", true, "resume from the checkpoint if it exists")
-	fs.StringVar(&o.InitFrom, "init", "", "initialise from this checkpoint (fine-tuning)")
+	fs.StringVar(&o.InitFrom, "init", "", "initialise from this checkpoint or package (fine-tuning)")
 	fs.StringVar(&o.Preset, "preset", "small", "model size: tiny | small | base | medium | large")
 	fs.IntVar(&o.Batch, "batch", 16, "batch size (sequences)")
 	fs.IntVar(&o.Steps, "steps", 20000, "total optimizer steps")
@@ -186,6 +189,7 @@ func cmdTrain(args []string) error {
 	var o train.Options
 	trainFlags(fs, &o)
 	fs.Parse(args)
+	o.LoadInit = modelpkg.LoadParams // -init accepts packages too
 	if o.InitFrom != "" && o.Resume {
 		if _, err := os.Stat(o.Checkpoint); err == nil {
 			fmt.Printf("note: %s exists; resuming it instead of -init (use -resume=false to restart)\n", o.Checkpoint)
@@ -223,29 +227,18 @@ func cmdTrain(args []string) error {
 	return err
 }
 
-// loadModel loads a checkpoint and the matching tokenizer.
-func loadModel(ckpt, dataDir string) (*model.Model, *bpe.Tokenizer, model.Checkpoint, error) {
-	ck, p, _, err := model.Load(ckpt)
-	if err != nil {
-		return nil, nil, ck, err
-	}
-	if dataDir == "" {
-		dataDir = ck.DataDir
-	}
-	tok, err := bpe.Load(filepath.Join(dataDir, data.TokenizerFile))
-	if err != nil {
-		return nil, nil, ck, err
-	}
-	if ck.TokHash != "" && ck.TokHash != tok.Hash() {
-		return nil, nil, ck, fmt.Errorf("tokenizer in %s does not match the checkpoint", dataDir)
-	}
-	return model.FromParams(ck.Config, p), tok, ck, nil
+// flagsGiven returns a function reporting whether a flag was set on the
+// command line (packaged defaults apply only to flags that were not).
+func flagsGiven(fs *flag.FlagSet) func(string) bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return func(name string) bool { return set[name] }
 }
 
 func cmdGen(args []string) error {
 	fs := flag.NewFlagSet("gen", flag.ExitOnError)
-	ckpt := fs.String("m", "model.ckpt", "checkpoint")
-	dataDir := fs.String("data", "", "data directory (default: the one stored in the checkpoint)")
+	ckpt := fs.String("m", "model.ckpt", "model: checkpoint or package (.tint)")
+	dataDir := fs.String("data", "", "data directory (default: the one stored in the checkpoint; not needed for a package)")
 	n := fs.Int("n", 100, "tokens to generate")
 	temp := fs.Float64("t", 0.8, "temperature")
 	topk := fs.Int("k", 40, "top-k")
@@ -253,7 +246,7 @@ func cmdGen(args []string) error {
 	noRep := fs.Int("no-repeat", 0, "never repeat a sequence of this many tokens (0 = off; 3-4 break loops, but also refrains)")
 	num := fs.Int("num", 1, "number of samples")
 	seed := fs.Uint64("seed", 0, "random seed (0 = time)")
-	steer := fs.String("steer", "", "steering vector file (from tint steer)")
+	steer := fs.String("steer", "", "steering vector: a file (from tint steer) or the name of one in the package")
 	alpha := fs.Float64("alpha", 4, "steering strength")
 	threadsFlag(fs)
 	fs.Usage = func() {
@@ -261,14 +254,19 @@ func cmdGen(args []string) error {
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
-	m, tok, _, err := loadModel(*ckpt, *dataDir)
+	l, err := modelpkg.Load(*ckpt, *dataDir)
 	if err != nil {
 		return err
 	}
+	m, tok := l.Model, l.Tok
+	given := flagsGiven(fs)
 	if *steer != "" {
-		sv, err := loadSteerVec(*steer)
+		sv, a, err := l.Steer(*steer)
 		if err != nil {
 			return err
+		}
+		if a != 0 && !given("alpha") {
+			*alpha = float64(a)
 		}
 		m.Steer = []model.SteerVec{{Layer: sv.Layer, Vec: sv.Vec, Alpha: float32(*alpha)}}
 	}
@@ -276,11 +274,16 @@ func cmdGen(args []string) error {
 		*seed = uint64(time.Now().UnixNano())
 	}
 	rng := rand.New(rand.NewPCG(*seed, 7))
-	prompt := strings.Join(fs.Args(), " ")
+	prompts := []string{strings.Join(fs.Args(), " ")}
+	if fs.NArg() == 0 && l.Pkg != nil && len(l.Pkg.Manifest.Prompts) > 0 {
+		prompts = l.Pkg.Manifest.Prompts // the package's example prompts, in turn
+	}
 	opts := model.SampleOpts{Temperature: float32(*temp), TopK: *topk, RepeatPenalty: float32(*rep), RepeatWindow: 32,
 		NoRepeatNgram: *noRep}
+	l.SampleDefaults(&opts, given)
 	doc := tok.Special(bpe.DocToken)
 	for i := 0; i < *num; i++ {
+		prompt := prompts[i%len(prompts)]
 		ids := append([]int32{doc}, tok.Encode(prompt)...)
 		fmt.Print(prompt)
 		prev := len(tok.Decode(ids[1:]))
@@ -311,6 +314,19 @@ func cmdInfo(args []string) error {
 					fmt.Printf("  %s: %v\n", k, vals)
 				}
 			}
+			continue
+		}
+		if modelpkg.IsPackage(a) {
+			pkg, err := modelpkg.Open(a)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s: model package\n", a)
+			printManifest(pkg)
+			if err := pkg.Verify(); err != nil {
+				return err
+			}
+			fmt.Println("  checksums:   OK")
 			continue
 		}
 		ck, p, opt, err := model.Load(a)

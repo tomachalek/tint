@@ -61,6 +61,10 @@ func (t *trainTab) start() {
 	a := t.a
 	steps := int(math.Pow(10, float64(t.steps.Value())))
 	if t.t == nil {
+		if a.pkg != nil {
+			t.msg = "packages are for running models; to train, use a checkpoint (or: tint train -init model.tint -data DIR)"
+			return
+		}
 		o := train.Options{DataDir: a.opts.DataDir, Checkpoint: a.opts.Checkpoint, Resume: true, Preset: a.opts.Preset,
 			Steps: steps, LR: float32(math.Pow(10, float64(t.lr.Value()))), Batch: int(t.batch.Value()),
 			SamplePrompt: "", EvalEvery: 100, SampleEvery: 200, SaveEvery: 1000}

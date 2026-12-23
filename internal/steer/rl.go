@@ -153,7 +153,7 @@ func (e *cpuRL) describe() string { return "CPU" }
 // policy. corpus may be nil if Prompts are given.
 func NewRL(policy *model.Model, tok *bpe.Tokenizer, corpus *Corpus, o RLOptions) (*RL, error) {
 	o.Defaults()
-	if corpus == nil && len(o.Prompts) == 0 {
+	if (corpus == nil || len(corpus.Docs) == 0) && len(o.Prompts) == 0 {
 		return nil, fmt.Errorf("steer: RL needs a corpus or prompts")
 	}
 	r := &RL{Opts: o, Tok: tok, Policy: policy, Ref: policy.Clone(), Corpus: corpus,

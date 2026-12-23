@@ -19,10 +19,13 @@ import (
 
 // Options configures a training run.
 type Options struct {
-	DataDir     string
-	Checkpoint  string // output path; also resumed from if it exists and Resume is set
-	Resume      bool
-	InitFrom    string // start from these weights (fine-tuning) instead of random init
+	DataDir    string
+	Checkpoint string // output path; also resumed from if it exists and Resume is set
+	Resume     bool
+	InitFrom   string // start from these weights (fine-tuning) instead of random init
+	// LoadInit reads InitFrom (default: model.Load); the CLI passes a
+	// loader that also accepts model packages.
+	LoadInit    func(path string) (model.Checkpoint, *model.Params, error)
 	Preset      string
 	Model       model.Config // overrides the preset when Dim > 0
 	Batch       int
@@ -179,7 +182,14 @@ func New(o Options) (*Trainer, error) {
 		t.Opt = opt
 		t.Step = c.Step
 	case o.InitFrom != "":
-		c, p, _, err := model.Load(o.InitFrom)
+		load := o.LoadInit
+		if load == nil {
+			load = func(path string) (model.Checkpoint, *model.Params, error) {
+				c, p, _, err := model.Load(path)
+				return c, p, err
+			}
+		}
+		c, p, err := load(o.InitFrom)
 		if err != nil {
 			return nil, err
 		}

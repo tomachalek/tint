@@ -317,8 +317,13 @@ func ReadForms(dir string) (Forms, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return ParseForms(f)
+}
+
+// ParseForms reads a forms index (lemma TAB form TAB count per line).
+func ParseForms(r io.Reader) (Forms, error) {
 	out := Forms{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		parts := strings.Split(sc.Text(), "\t")
 		if len(parts) < 2 {

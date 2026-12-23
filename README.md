@@ -120,6 +120,43 @@ Small models like to loop ("ó stroji, ó stroji, ó stroji…"). `tint gen -no-
 also blocks refrains, and because it hides what the model itself would do.
 RL rollouts never use it: their gradient needs the model's real probabilities.
 
+## Model packages (.tint)
+
+A checkpoint needs its prepared data directory, because the tokenizer lives
+there. `tint pack` puts everything needed to *run* a model into one file:
+weights (without the optimizer state, so about a third of a training
+checkpoint), tokenizer, word forms (for RL dictionaries), steering vectors,
+recommended generation settings and example prompts:
+
+```sh
+./tint pack -m runs/model-rl.ckpt -o bard.tint -name "Electronic Bard" -no-repeat 4 \
+    -steer 'cyber=steer-cyber.json:0.5:more technical vocabulary' \
+    -prompt 'Elektronka v noci\nmá tisíce moci,\n'
+./tint info bard.tint                    # manifest + checksum verification
+./tint gen -m bard.tint                  # the package's prompts and settings
+./tint gen -m bard.tint -steer cyber     # a packaged vector, at its recommended alpha
+./tint gui -m bard.tint                  # vectors preloaded (off), settings applied
+```
+
+Every command's `-m` accepts a checkpoint or a package. Flags you give always
+win over the package's recommendations (`-no-repeat 0`, `-alpha 1`). `-steer`
+takes a file path or the name of a vector in the package. A package is a plain
+tar file (`tar tvf bard.tint`); the manifest comes first, and the weights are
+stored uncompressed.
+
+Packages are never modified. To change one, derive a new one with
+`tint pack -m bard.tint -o bard2.tint …`, which copies everything and
+applies the flags (`-drop-steer`, `-clear-defaults`, new `-prompt`s, …).
+`tint rl -m bard.tint -o bard-rl.tint` also writes a derived package. The
+tokenizer can't be replaced: the weights only make sense with the token ids
+they were trained on.
+
+Work that needs the training texts still needs the data directory:
+computing steering vectors, RL with prompts taken from the corpus, and
+training. Fine-tuning can start from a package
+(`tint train -init bard.tint -data DIR`). With `-data`, the data must have
+been prepared with the same tokenizer.
+
 ## Steering
 
 There are three ways, from cheapest to most involved:
@@ -246,6 +283,7 @@ internal/kern/asmgen avo generator for kern_amd64.s (go generate ./internal/kern
 internal/gpu/        CUDA device, cuBLAS GEMM, kernels.cu (build tag "cuda")
 internal/gpumodel/   the GPT on the GPU: forward, backward, AdamW
 internal/model/      GPT: hand-written forward/backward, AdamW, sampling, checkpoints
+internal/modelpkg/   single-file model packages (.tint): write, read, verify, derive
 internal/vert/       vertical file parser
 internal/bpe/        byte-level BPE tokenizer
 internal/data/       prep pipeline, token shards, doc index, attribute filters

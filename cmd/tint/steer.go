@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
-	"tint/internal/model"
+	"tint/internal/modelpkg"
 	"tint/internal/steer"
 )
-
-func loadSteerVec(path string) (*steer.Vector, error) { return steer.LoadVector(path) }
 
 func cmdSteer(args []string) error {
 	fs := flag.NewFlagSet("steer", flag.ExitOnError)
@@ -38,14 +37,15 @@ Use it with "tint gen -steer steer.json -alpha 4" or load it in the GUI.`)
 		fs.Usage()
 		os.Exit(2)
 	}
-	m, tok, ck, err := loadModel(*ckpt, *dataDir)
+	l, err := modelpkg.Load(*ckpt, *dataDir)
 	if err != nil {
 		return err
 	}
-	if *dataDir == "" {
-		*dataDir = ck.DataDir
+	if l.DataDir == "" {
+		return fmt.Errorf("computing a steering vector needs texts: %w", modelpkg.ErrNoCorpus)
 	}
-	c, err := steer.LoadCorpus(*dataDir, tok)
+	m := l.Model
+	c, err := l.Corpus()
 	if err != nil {
 		return err
 	}
@@ -70,9 +70,9 @@ Use it with "tint gen -steer steer.json -alpha 4" or load it in the GUI.`)
 
 func cmdRL(args []string) error {
 	fs := flag.NewFlagSet("rl", flag.ExitOnError)
-	ckpt := fs.String("m", "model.ckpt", "checkpoint to start from")
+	ckpt := fs.String("m", "model.ckpt", "checkpoint or package (.tint) to start from")
 	dataDir := fs.String("data", "", "data directory (default: from checkpoint)")
-	out := fs.String("o", "model-rl.ckpt", "output checkpoint")
+	out := fs.String("o", "model-rl.ckpt", "output: checkpoint, or a package if it ends in .tint (derived from a -m package, or packed with the -data tokenizer)")
 	lexS := fs.String("lex", "", `reward lexicon, e.g. "auto 1, motor 1, řidič 1" (lemmas are expanded to forms)`)
 	lexF := fs.String("lex-file", "", "reward lexicon file (one 'word weight' per line)")
 	lexW := fs.Float64("lex-weight", 1, "weight of the lexicon reward")
@@ -90,16 +90,14 @@ func cmdRL(args []string) error {
 	prompts := fs.String("prompts", "", "'|' separated prompts (default: starts of corpus documents)")
 	useGPU := fs.Bool("gpu", false, "run on the NVIDIA GPU (binary built with \"make cuda\")")
 	fp32 := fs.Bool("fp32", false, "GPU: exact float32 math instead of TF32")
-	saveEvery := fs.Int("save-every", 0, "also save the policy every N updates as <out>-stepN.ckpt (pick the best one afterwards)")
+	saveEvery := fs.Int("save-every", 0, "also save the policy every N updates as <out>-stepN.ckpt/.tint (pick the best one afterwards)")
 	fs.Parse(args)
-	m, tok, ck, err := loadModel(*ckpt, *dataDir)
+	l, err := modelpkg.Load(*ckpt, *dataDir)
 	if err != nil {
 		return err
 	}
-	if *dataDir == "" {
-		*dataDir = ck.DataDir
-	}
-	c, err := steer.LoadCorpus(*dataDir, tok)
+	m, tok, ck := l.Model, l.Tok, l.Ckpt
+	c, err := l.Corpus()
 	if err != nil {
 		return err
 	}
@@ -121,8 +119,14 @@ func cmdRL(args []string) error {
 	if rw.Lexicon != nil {
 		fmt.Printf("lexicon: %d word forms\n", len(rw.Lexicon))
 	}
-	if *prompts != "" {
+	switch {
+	case *prompts != "":
 		o.Prompts = strings.Split(*prompts, "|")
+	case len(c.Docs) == 0 && l.Pkg != nil && len(l.Pkg.Manifest.Prompts) > 0:
+		o.Prompts = l.Pkg.Manifest.Prompts
+		fmt.Printf("using the package's %d example prompts\n", len(o.Prompts))
+	case len(c.Docs) == 0:
+		return fmt.Errorf("give -prompts, or -data for prompts taken from the corpus")
 	}
 	rl, err := steer.NewRL(m, tok, c, o)
 	if err != nil {
@@ -141,7 +145,7 @@ func cmdRL(args []string) error {
 		}
 		c := ck
 		c.Step += rl.Step
-		return model.Save(path, c, m.P, nil)
+		return modelpkg.SaveModel(path, l, c, m.P)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -171,7 +175,8 @@ func cmdRL(args []string) error {
 			fmt.Printf("  best:  %s\n  worst: %s\n", oneLine(rolls[0].Prompt+"│"+st.Best), oneLine(rolls[0].Prompt+"│"+st.Worst))
 		}
 		if *saveEvery > 0 && st.Step%*saveEvery == 0 {
-			p := fmt.Sprintf("%s-step%d.ckpt", strings.TrimSuffix(*out, ".ckpt"), st.Step)
+			ext := filepath.Ext(*out)
+			p := fmt.Sprintf("%s-step%d%s", strings.TrimSuffix(*out, ext), st.Step, ext)
 			if err := save(p); err != nil {
 				return err
 			}

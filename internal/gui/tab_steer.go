@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"path/filepath"
@@ -15,11 +16,13 @@ import (
 
 	"tint/internal/data"
 	"tint/internal/model"
+	"tint/internal/modelpkg"
 	"tint/internal/steer"
 )
 
 type steerItem struct {
 	v         *steer.Vector
+	label     string // display name (default: the set specs)
 	alpha     *sliderRow
 	on        widget.Bool
 	del       widget.Clickable
@@ -93,7 +96,11 @@ func (s *steerTab) init(a *App) {
 	s.rlLR = newSlider(1e-5, 3e-4, 5e-5)
 	s.rlLR.fmtFn = func(v float32) string { return fmt.Sprintf("%.1e", v) }
 	s.savePath.SingleLine = true
-	s.savePath.SetText(strings.TrimSuffix(a.opts.Checkpoint, ".ckpt") + "-steered.ckpt")
+	ext := filepath.Ext(a.opts.Checkpoint) // a package is saved as a derived package
+	if ext == "" {
+		ext = ".ckpt"
+	}
+	s.savePath.SetText(strings.TrimSuffix(a.opts.Checkpoint, ext) + "-steered" + ext)
 	s.vecCh = make(chan any, 4)
 	s.corpusCh = make(chan any, 1)
 	s.rlCh = make(chan rlMsg, 256)
@@ -121,10 +128,11 @@ func (s *steerTab) init(a *App) {
 	}
 }
 
-func (s *steerTab) addVector(v *steer.Vector) {
+func (s *steerTab) addVector(v *steer.Vector) *steerItem {
 	it := &steerItem{v: v, alpha: newSlider(-12, 12, 4)}
 	it.on.Value = true
 	s.items = append(s.items, it)
+	return it
 }
 
 // active returns the enabled steering vectors.
@@ -160,7 +168,18 @@ func (s *steerTab) withCorpus(f func()) {
 	s.msg = "loading corpus…"
 	a := s.a
 	go func() {
-		c, err := steer.LoadCorpus(a.opts.DataDir, a.tok)
+		var c *steer.Corpus
+		var err error
+		if a.opts.DataDir == "" && a.pkg != nil {
+			// a package without -data: word forms only (RL works with the
+			// package's prompts; computing vectors needs the texts)
+			c = &steer.Corpus{Tok: a.tok}
+			if c.Forms, err = a.pkg.Forms(); errors.Is(err, modelpkg.ErrNoMember) {
+				err = nil
+			}
+		} else {
+			c, err = steer.LoadCorpus(a.opts.DataDir, a.tok)
+		}
 		if err != nil {
 			s.corpusCh <- err
 		} else {
@@ -273,7 +292,11 @@ func (s *steerTab) ensureRL() error {
 	s.lexicon = lex
 	if s.rl == nil {
 		s.origin = a.base.Clone()
-		rl, err := steer.NewRL(a.base.Clone(), a.tok, s.corpus, steer.RLOptions{})
+		var ro steer.RLOptions
+		if len(s.corpus.Docs) == 0 && a.pkg != nil {
+			ro.Prompts = a.pkg.Manifest.Prompts
+		}
+		rl, err := steer.NewRL(a.base.Clone(), a.tok, s.corpus, ro)
 		if err != nil {
 			return err
 		}
@@ -432,7 +455,8 @@ func (s *steerTab) update(gtx layout.Context) {
 		if s.rl != nil {
 			ck.Step += s.rl.Step
 		}
-		if err := model.Save(path, ck, a.base.P, nil); err != nil {
+		l := &modelpkg.Loaded{Model: a.base, Tok: a.tok, Ckpt: ck, Pkg: a.pkg, DataDir: a.opts.DataDir}
+		if err := modelpkg.SaveModel(path, l, ck, a.base.P); err != nil { // .tint = a derived package
 			s.rlMsgText = "save failed: " + err.Error()
 		} else {
 			abs, _ := filepath.Abs(path)
@@ -522,7 +546,11 @@ func (s *steerTab) layoutVectors(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						gtx.Constraints.Min.X = gtx.Dp(330)
 						gtx.Constraints.Max.X = gtx.Dp(330)
-						return label(th, 13, fmt.Sprintf("%s − %s (L%d)", it.v.SetA, it.v.SetB, it.v.Layer+1), color.NRGBA{0x22, 0x22, 0x22, 0xff}).Layout(gtx)
+						name := it.label
+						if name == "" {
+							name = it.v.SetA + " − " + it.v.SetB
+						}
+						return label(th, 13, fmt.Sprintf("%s (L%d)", name, it.v.Layer+1), color.NRGBA{0x22, 0x22, 0x22, 0xff}).Layout(gtx)
 					}),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						return it.alpha.Layout(gtx, th, "strength α", "%.1f")

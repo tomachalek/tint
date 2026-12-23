@@ -132,9 +132,18 @@ func Load(path string) (*Tokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
+	t, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("bpe: %s: %w", path, err)
+	}
+	return t, nil
+}
+
+// Parse reads a tokenizer from its JSON form (as written by Save).
+func Parse(b []byte) (*Tokenizer, error) {
 	t := &Tokenizer{}
 	if err := json.Unmarshal(b, t); err != nil {
-		return nil, fmt.Errorf("bpe: %s: %w", path, err)
+		return nil, err
 	}
 	t.init()
 	return t, nil

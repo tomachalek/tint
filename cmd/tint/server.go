@@ -9,19 +9,20 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
+	"tint/internal/model"
+	"tint/internal/modelpkg"
 	"tint/internal/server"
 )
 
 func cmdServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	ckpt := fs.String("m", "model.ckpt", "checkpoint")
+	ckpt := fs.String("m", "model.ckpt", "model: checkpoint or package (.tint)")
 	dataDir := fs.String("data", "", "data directory (default: the one stored in the checkpoint)")
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address (\":8080\" = all interfaces; there is no authentication)")
-	steerFile := fs.String("steer", "", "steering vector file (from tint steer)")
+	steerFile := fs.String("steer", "", "steering vector: a file (from tint steer) or the name of one in the package")
 	alpha := fs.Float64("alpha", 4, "default steering strength")
 	maxTokens := fs.Int("max-tokens", 1000, "maximum number of tokens per request")
 	cors := fs.String("cors", "*", "web page origin allowed to call the server (* = any, empty = same origin only)")
@@ -34,17 +35,27 @@ Streams generated text as server-sent events:
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
-	m, tok, ck, err := loadModel(*ckpt, *dataDir)
+	l, err := modelpkg.Load(*ckpt, *dataDir)
 	if err != nil {
 		return err
 	}
-	o := server.Options{Name: filepath.Base(*ckpt), Step: ck.Step, Alpha: float32(*alpha), MaxTokens: *maxTokens, CORS: *cors}
+	given := flagsGiven(fs)
+	o := server.Options{Name: l.Name(*ckpt), Step: l.Ckpt.Step, Alpha: float32(*alpha), MaxTokens: *maxTokens, CORS: *cors}
+	if l.Pkg != nil {
+		so := model.DefaultSampleOpts()
+		l.SampleDefaults(&so, func(string) bool { return false })
+		o.Sample = &so
+	}
 	if *steerFile != "" {
-		if o.Steer, err = loadSteerVec(*steerFile); err != nil {
+		var a float32
+		if o.Steer, a, err = l.Steer(*steerFile); err != nil {
 			return err
 		}
+		if a != 0 && !given("alpha") {
+			o.Alpha = a
+		}
 	}
-	h, err := server.New(m, tok, o)
+	h, err := server.New(l.Model, l.Tok, o)
 	if err != nil {
 		return err
 	}

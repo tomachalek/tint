@@ -209,34 +209,17 @@ type Checkpoint struct {
 const magic = "TINTCKP1"
 
 // Save writes the checkpoint header, parameters and (optionally) the
-// optimizer moments m and v.
+// optimizer moments m and v. The file is replaced atomically.
 func Save(path string, ck Checkpoint, p *Params, opt *AdamW) error {
-	ck.HasOpt = opt != nil
-	hdr, err := json.Marshal(ck)
-	if err != nil {
-		return err
-	}
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(f, 1<<20)
-	w.WriteString(magic)
-	binary.Write(w, binary.LittleEndian, uint32(len(hdr)))
-	w.Write(hdr)
-	write := func(xs []float32) error { return binary.Write(w, binary.LittleEndian, xs) }
-	if err := write(p.All); err != nil {
+	if err := Write(w, ck, p, opt); err != nil {
 		f.Close()
 		return err
-	}
-	if opt != nil {
-		binary.Write(w, binary.LittleEndian, int64(opt.Step))
-		write(opt.M)
-		if err := write(opt.V); err != nil {
-			f.Close()
-			return err
-		}
 	}
 	if err := w.Flush(); err != nil {
 		f.Close()
@@ -248,7 +231,32 @@ func Save(path string, ck Checkpoint, p *Params, opt *AdamW) error {
 	return os.Rename(tmp, path)
 }
 
-// Load reads a checkpoint. If the file contains optimizer state it is
+// Write writes a checkpoint to w (see Save).
+func Write(w io.Writer, ck Checkpoint, p *Params, opt *AdamW) error {
+	ck.HasOpt = opt != nil
+	hdr, err := json.Marshal(ck)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, magic); err != nil {
+		return err
+	}
+	binary.Write(w, binary.LittleEndian, uint32(len(hdr)))
+	w.Write(hdr)
+	if err := binary.Write(w, binary.LittleEndian, p.All); err != nil {
+		return err
+	}
+	if opt != nil {
+		binary.Write(w, binary.LittleEndian, int64(opt.Step))
+		binary.Write(w, binary.LittleEndian, opt.M)
+		if err := binary.Write(w, binary.LittleEndian, opt.V); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Load reads a checkpoint file. If it contains optimizer state, that is
 // returned as well (otherwise opt is nil).
 func Load(path string) (ck Checkpoint, p *Params, opt *AdamW, err error) {
 	f, err := os.Open(path)
@@ -256,7 +264,11 @@ func Load(path string) (ck Checkpoint, p *Params, opt *AdamW, err error) {
 		return ck, nil, nil, err
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 1<<20)
+	return Read(bufio.NewReaderSize(f, 1<<20))
+}
+
+// Read reads a checkpoint from r (see Load).
+func Read(r io.Reader) (ck Checkpoint, p *Params, opt *AdamW, err error) {
 	mg := make([]byte, len(magic))
 	if _, err := io.ReadFull(r, mg); err != nil || string(mg) != magic {
 		return ck, nil, nil, errors.New("model: not a tint checkpoint")

@@ -36,6 +36,9 @@ type Options struct {
 	Alpha     float32       // default steering strength
 	MaxTokens int           // upper limit of a request's n (default 1000)
 	CORS      string        // Access-Control-Allow-Origin ("" = no CORS headers)
+	// Sample holds the default sampling settings of requests (nil =
+	// model.DefaultSampleOpts), e.g. the recommendations of a model package.
+	Sample *model.SampleOpts
 }
 
 // Server is an http.Handler generating text with one model.
@@ -95,6 +98,9 @@ type Request struct {
 
 func (s *Server) defaults() Request {
 	so := model.DefaultSampleOpts()
+	if s.opts.Sample != nil {
+		so = *s.opts.Sample
+	}
 	return Request{N: min(defaultN, s.opts.MaxTokens), Temperature: so.Temperature, TopK: so.TopK,
 		TopP: so.TopP, RepeatPenalty: so.RepeatPenalty, NoRepeat: so.NoRepeatNgram, Alpha: s.opts.Alpha}
 }
