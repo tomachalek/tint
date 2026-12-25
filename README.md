@@ -198,7 +198,8 @@ There are three ways, from cheapest to most involved:
   each layer).
 * **Attention**: the T×T pattern of any head, plus all heads at a glance. Tokens are
   coloured by how much the selected token attends to them. You can disable heads
-  (ablation) and see the effect.
+  (ablation) and see the effect. The query/key/value panel below works through the
+  calculation for the selected token and head with the model's real numbers.
 * **Neurons**: MLP activations of every layer for the selected token. Click a neuron
   to colour the text by its activation. There is also a residual-stream bar chart.
 * **Training**: start, pause and save; loss/validation curves, throughput and samples.

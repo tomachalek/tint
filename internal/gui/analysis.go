@@ -18,8 +18,12 @@ type Analysis struct {
 	Strs   []string // display strings of tokens
 	L, H   int
 	T, F   int
+	C      int // model dimension
 	// Att[l][h] is the T x T attention matrix (row = query position).
 	Att [][][]float32
+	// QKV[l] is the T x 3C matrix of query, key and value vectors (q | k | v,
+	// each split evenly between the heads).
+	QKV [][]float32
 	// ResidNorm[l][t]: L2 norm of the residual stream entering layer l
 	// (l == L: after the last block).
 	ResidNorm [][]float32
@@ -164,12 +168,12 @@ func analyze(m *model.Model, tok *bpe.Tokenizer, toks []int32) *Analysis {
 		toks = toks[len(toks)-c.Ctx:]
 	}
 	if len(toks) == 0 {
-		return &Analysis{L: c.Layers, H: c.Heads, F: c.FFN}
+		return &Analysis{L: c.Layers, H: c.Heads, F: c.FFN, C: c.Dim}
 	}
 	T, C, V, L, H, F := len(toks), c.Dim, c.Vocab, c.Layers, c.Heads, c.FFN
 	m.Forward(toks, 1, T)
 	a := m.Acts
-	an := &Analysis{Tokens: append([]int32(nil), toks...), L: L, H: H, T: T, F: F}
+	an := &Analysis{Tokens: append([]int32(nil), toks...), L: L, H: H, T: T, F: F, C: C}
 	for _, id := range toks {
 		an.Strs = append(an.Strs, TokenDisplay(tok, id))
 	}
@@ -194,6 +198,7 @@ func analyze(m *model.Model, tok *bpe.Tokenizer, toks []int32) *Analysis {
 			heads[h] = append([]float32(nil), la.Att[h*T*T:(h+1)*T*T]...)
 		}
 		an.Att = append(an.Att, heads)
+		an.QKV = append(an.QKV, append([]float32(nil), la.QKV[:3*T*C]...))
 		an.MLP = append(an.MLP, append([]float32(nil), la.FCHGelu[:T*F]...))
 		an.AttNorm = append(an.AttNorm, norms(la.AttProj))
 		an.MLPNorm = append(an.MLPNorm, norms(la.FCProj))

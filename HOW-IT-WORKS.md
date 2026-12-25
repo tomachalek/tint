@@ -75,7 +75,10 @@ to.
      projections on a 64-dimensional slice. Different heads learn different
      jobs. One might find the previous token, another the subject of the
      sentence, another the opening quote mark.
-   - The GUI's attention heatmap is exactly these softmax weights.
+   - The GUI's attention heatmap is exactly these softmax weights. The panel
+     below it shows the whole calculation for one token and head: query·key,
+     the scaled score, the softmax weight, and how much of each value is
+     passed on.
 2. **MLP: each token "thinks" on its own.** This is a classic two-layer
    network applied to every position separately: 256 → 1024 → 256, with a
    GELU nonlinearity. It is where most of the "knowledge" is stored: word-form
@@ -230,7 +233,7 @@ only needs a scoring function.
 | Tab | What you see |
 |---|---|
 | Predictions | The next-token probabilities (sections 2c and 4). Token colours show surprisal, i.e. how unexpected each actual token was. |
-| Attention | The softmax weights per layer and head (section 2b). Head ablation lets you switch a head off and watch predictions change. |
+| Attention | The softmax weights per layer and head (section 2b). The query/key/value table shows where the weights come from. Head ablation lets you switch a head off and watch predictions change. |
 | Neurons | Residual stream and MLP activations, plus the logit lens per layer. |
 | Training | Live loss curves (section 3). |
 | Steering | Steering vectors with an α slider (section 5), RL with reward/KL curves and 👍/👎 (section 6). |

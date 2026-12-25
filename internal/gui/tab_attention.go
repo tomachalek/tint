@@ -26,6 +26,7 @@ type attentionTab struct {
 	mask       [][]bool
 	imgs       map[[2]int]*image.RGBA
 	imgFor     *Analysis
+	qkv        *qkvView
 }
 
 func (t *attentionTab) init(a *App) {
@@ -40,7 +41,7 @@ func (t *attentionTab) init(a *App) {
 	}
 }
 
-func (t *attentionTab) invalidate() { t.imgs = nil }
+func (t *attentionTab) invalidate() { t.imgs, t.qkv = nil, nil }
 
 func (t *attentionTab) maskCopy() [][]bool {
 	out := make([][]bool, len(t.mask))
@@ -141,7 +142,16 @@ func (t *attentionTab) layout(gtx layout.Context) layout.Dimensions {
 	if an == nil || len(an.Att) == 0 {
 		return layout.Dimensions{}
 	}
-	th := a.th
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(t.patterns),
+		spacer(8),
+		layout.Rigid(t.qkvPanel),
+	)
+}
+
+// patterns shows the selected head's heatmap next to the grid of all heads.
+func (t *attentionTab) patterns(gtx layout.Context) layout.Dimensions {
+	th := t.a.th
 	return layout.Flex{}.Layout(gtx,
 		layout.Flexed(0.5, func(gtx layout.Context) layout.Dimensions {
 			return panel(gtx, func(gtx layout.Context) layout.Dimensions {

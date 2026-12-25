@@ -20,6 +20,7 @@ func cmdGUI(args []string) error {
 	threadsFlag(fs)
 	steerFiles := fs.String("steer", "", "comma separated steering vector files to preload")
 	snapshot := fs.String("snapshot", "", "render all tabs offscreen into PNGs in this directory and exit")
+	snapHeight := fs.Int("snapshot-height", 1300, "height of the snapshots in pixels (the Attention tab is long)")
 	snapGen := fs.Int("snapshot-gen", 30, "tokens to generate before taking snapshots")
 	snapTrain := fs.Duration("snapshot-train", 0, "train this long before taking snapshots")
 	snapRL := fs.Int("snapshot-rl", 0, "run this many lexicon RL updates before taking snapshots")
@@ -32,7 +33,7 @@ func cmdGUI(args []string) error {
 		o.SteerFiles = strings.Split(*steerFiles, ",")
 	}
 	if *snapshot != "" {
-		return gui.Snapshot(o, *snapshot, image.Pt(1360, 1300),
+		return gui.Snapshot(o, *snapshot, image.Pt(1360, *snapHeight),
 			gui.SnapshotOptions{Gen: *snapGen, Train: *snapTrain, RLSteps: *snapRL})
 	}
 	return gui.Run(o)
