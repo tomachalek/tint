@@ -193,6 +193,12 @@ There are three ways, from cheapest to most involved:
 
 ## GUI tour
 
+`./tint gui` without `-m` starts with only the **Model** tab, where you can choose a
+package. The other tabs appear once a model is loaded.
+
+* **Model**: file selector for `.tint` packages, and information about the loaded model.
+  You can load a different model at any time (stop training or RL first). A text you
+  have written stays, so you can compare models on it.
 * **Predictions**: tokens coloured by surprise. Click one to see the next-token
   distribution, and the logit lens (what the residual stream would predict after
   each layer).

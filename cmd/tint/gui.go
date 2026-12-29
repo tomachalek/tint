@@ -13,7 +13,7 @@ import (
 func cmdGUI(args []string) error {
 	fs := flag.NewFlagSet("gui", flag.ExitOnError)
 	var o gui.Options
-	fs.StringVar(&o.Checkpoint, "m", "model.ckpt", "checkpoint (created by training from the GUI if missing)")
+	fs.StringVar(&o.Checkpoint, "m", "", "model package or checkpoint (default: choose a package in the GUI; with -data: model.ckpt, created by training if missing)")
 	fs.StringVar(&o.DataDir, "data", "", "data directory (default: from the checkpoint)")
 	fs.StringVar(&o.Preset, "preset", "small", "model size if no checkpoint exists yet: tiny | small | base")
 	fs.StringVar(&o.Prompt, "prompt", "", "initial prompt")
@@ -29,6 +29,9 @@ func cmdGUI(args []string) error {
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
+	if o.Checkpoint == "" && o.DataDir != "" {
+		o.Checkpoint = "model.ckpt"
+	}
 	if *steerFiles != "" {
 		o.SteerFiles = strings.Split(*steerFiles, ",")
 	}

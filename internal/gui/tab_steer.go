@@ -82,6 +82,7 @@ type steerTab struct {
 	votes      []float32
 	good, bad  []widget.Clickable
 	rlMsgText  string
+	unsaved    bool // RL changed the weights since the last save
 }
 
 func (s *steerTab) init(a *App) {
@@ -167,18 +168,19 @@ func (s *steerTab) withCorpus(f func()) {
 	s.loading = true
 	s.msg = "loading corpus…"
 	a := s.a
+	dataDir, pkg, tok := a.opts.DataDir, a.pkg, a.tok // a may get another model meanwhile
 	go func() {
 		var c *steer.Corpus
 		var err error
-		if a.opts.DataDir == "" && a.pkg != nil {
+		if dataDir == "" && pkg != nil {
 			// a package without -data: word forms only (RL works with the
 			// package's prompts; computing vectors needs the texts)
-			c = &steer.Corpus{Tok: a.tok}
-			if c.Forms, err = a.pkg.Forms(); errors.Is(err, modelpkg.ErrNoMember) {
+			c = &steer.Corpus{Tok: tok}
+			if c.Forms, err = pkg.Forms(); errors.Is(err, modelpkg.ErrNoMember) {
 				err = nil
 			}
 		} else {
-			c, err = steer.LoadCorpus(a.opts.DataDir, a.tok)
+			c, err = steer.LoadCorpus(dataDir, tok)
 		}
 		if err != nil {
 			s.corpusCh <- err
@@ -241,6 +243,7 @@ func (s *steerTab) poll() {
 			s.kl = append(s.kl, st.MeanKL)
 			s.rlMsgText = fmt.Sprintf("update %d: mean reward %.3f, KL %.3f", st.Step, st.MeanReward, st.MeanKL)
 		case m.snap != nil:
+			s.unsaved = true
 			a.base = m.snap.Clone()
 			a.setModel(m.snap)
 		case m.rolls != nil:
@@ -461,12 +464,14 @@ func (s *steerTab) update(gtx layout.Context) {
 		} else {
 			abs, _ := filepath.Abs(path)
 			s.rlMsgText = "saved " + abs
+			s.unsaved = false
 		}
 	}
 	if s.btnRevert.Clicked(gtx) && !s.rlBusy && s.origin != nil {
 		a.base = s.origin.Clone()
 		a.setModel(s.origin.Clone())
 		s.rl, s.origin = nil, nil
+		s.unsaved = false
 		s.rolls = nil
 		s.statX, s.reward, s.kl = nil, nil, nil
 		s.rlMsgText = "reverted to the weights before RL"

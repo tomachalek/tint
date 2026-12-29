@@ -4,6 +4,7 @@
 package gui
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -31,7 +32,7 @@ import (
 
 // Options configures the GUI.
 type Options struct {
-	Checkpoint string   // model to load (may not exist yet if DataDir is given)
+	Checkpoint string   // model to load (may not exist yet if DataDir is given; empty: choose in the GUI)
 	DataDir    string   // data directory (tokenizer, corpus)
 	Preset     string   // model size for a fresh model
 	Prompt     string   // initial prompt
@@ -39,7 +40,8 @@ type Options struct {
 }
 
 const (
-	tabPredict = iota
+	tabModel = iota
+	tabPredict
 	tabAttention
 	tabNeurons
 	tabTrain
@@ -47,21 +49,26 @@ const (
 	numTabs
 )
 
-var tabNames = [numTabs]string{"Predictions", "Attention", "Neurons", "Training", "Steering"}
+var tabNames = [numTabs]string{"Model", "Predictions", "Attention", "Neurons", "Training", "Steering"}
 
 // App is the GUI state. All fields are owned by the GUI goroutine.
 type App struct {
-	opts   Options
+	opts   Options // Checkpoint and DataDir follow the loaded model
 	win    *app.Window
 	th     *material.Theme
 	tok    *bpe.Tokenizer
-	base   *model.Model // current working weights (never used concurrently)
+	base   *model.Model // current working weights (never used concurrently); nil = no model
 	cfg    model.Config
 	ck     model.Checkpoint
 	pkg    *modelpkg.Package // nil unless a package was loaded
 	wk     *worker
 	an     *Analysis
 	status string
+
+	dataDir     string // -data as given; reused for models with the same tokenizer
+	fileSize    int64
+	resetPrompt string      // what the Reset button restores
+	busy        atomic.Bool // training or RL is running (read by the ticker)
 
 	tab     int
 	tabBtns [numTabs]widget.Clickable
@@ -73,7 +80,7 @@ type App struct {
 	lastText    string
 	tokens      []int32
 	generating  bool
-	stopGen     atomic.Bool
+	stopGen     *atomic.Bool // one per generation
 	btnGen      widget.Clickable
 	btnStep     widget.Clickable
 	btnStop     widget.Clickable
@@ -85,17 +92,18 @@ type App struct {
 	chips       tokenChips
 	selTok      int // selected position in the analysis (-1 = last)
 
+	mod  modelTab
 	pred predictTab
 	att  attentionTab
 	neur neuronTab
-	trn  trainTab
-	str  steerTab
+	trn  *trainTab
+	str  *steerTab
 }
 
 // Run opens the window and blocks until it is closed. It must be called
 // from main; it takes over the main goroutine (app.Main).
 func Run(o Options) error {
-	a := &App{opts: o, selTok: -1}
+	a := &App{opts: o}
 	if err := a.load(); err != nil {
 		return err
 	}
@@ -113,49 +121,8 @@ func Run(o Options) error {
 	return nil
 }
 
-func (a *App) load() error {
-	o := &a.opts
-	var m *model.Model
-	var tok *bpe.Tokenizer
-	if o.Checkpoint != "" {
-		if _, err := os.Stat(o.Checkpoint); err == nil {
-			l, err := modelpkg.Load(o.Checkpoint, o.DataDir)
-			if err != nil {
-				return err
-			}
-			a.ck, m, tok, a.pkg = l.Ckpt, l.Model, l.Tok, l.Pkg
-			o.DataDir = l.DataDir // empty for a package without -data
-		} else {
-			fmt.Fprintf(os.Stderr, "gui: checkpoint %s not found — starting with an UNTRAINED model (use -m to load a trained one)\n", o.Checkpoint)
-		}
-	}
-	if tok == nil {
-		if o.DataDir == "" {
-			return fmt.Errorf("gui: no data directory (give -data or a checkpoint that records it)")
-		}
-		var err error
-		if tok, err = bpe.Load(filepath.Join(o.DataDir, data.TokenizerFile)); err != nil {
-			return err
-		}
-	}
-	a.tok = tok
-	if m == nil {
-		var err error
-		// no checkpoint yet: show a freshly initialised (untrained) model
-		cfg, ok := model.Presets[o.Preset]
-		if !ok {
-			cfg = model.Presets["small"]
-		}
-		cfg.Vocab = tok.VocabSize()
-		m, err = model.New(cfg, 1337)
-		if err != nil {
-			return err
-		}
-		a.ck = model.Checkpoint{Config: cfg, TokHash: tok.Hash(), DataDir: o.DataDir}
-		a.status = "untrained model — open the Training tab and press Start"
-	}
-	a.base = m
-	a.cfg = m.Cfg
+// init sets up everything that does not depend on a model.
+func (a *App) init() {
 	a.th = material.NewTheme()
 	a.th.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 	a.th.TextSize = 14
@@ -171,44 +138,55 @@ func (a *App) load() error {
 	}
 	a.genLen = newSlider(1, 200, 40)
 	a.page.Axis = layout.Vertical
-	if a.pkg != nil { // the package's recommended settings and first example prompt
-		d := a.pkg.Manifest.Defaults
-		if d.Temperature != nil {
-			a.temp.Set(*d.Temperature)
+	a.stopGen = new(atomic.Bool)
+	a.selTok = -1
+	a.trn, a.str = &trainTab{}, &steerTab{}
+	a.dataDir = a.opts.DataDir
+	a.resetPrompt = a.opts.Prompt
+	a.mod.init(a)
+}
+
+// load opens the model given on the command line, if any. Without one the
+// GUI starts with just the Model tab.
+func (a *App) load() error {
+	a.init()
+	o := &a.opts
+	if o.Checkpoint == "" && o.DataDir == "" {
+		if len(o.SteerFiles) > 0 {
+			return errors.New("gui: steering vectors need a model (-m)")
 		}
-		if d.TopK != nil {
-			a.topk.Set(float32(*d.TopK))
-		}
-		if d.NoRepeat != nil {
-			a.noRepeat.Set(float32(*d.NoRepeat))
-		}
-		if o.Prompt == "" && len(a.pkg.Manifest.Prompts) > 0 {
-			o.Prompt = a.pkg.Manifest.Prompts[0]
-		}
+		return nil
 	}
-	a.editor.SetText(o.Prompt)
-	a.pred.init(a)
-	a.att.init(a)
-	a.neur.init(a)
-	a.trn.init(a)
-	a.str.init(a)
-	if a.pkg != nil { // packaged steering vectors, switched off, at their recommended strength
-		for _, s := range a.pkg.Manifest.Steer {
-			v, err := a.pkg.SteerVector(s.Name)
-			if err != nil {
-				return err
-			}
-			it := a.str.addVector(v)
-			it.label = s.Name // the package's short name instead of the set specs
-			if s.Description != "" {
-				it.label += ": " + s.Description
-			}
-			it.on.Value = false
-			if s.Alpha != 0 {
-				it.alpha.Set(s.Alpha)
-			}
+	if _, err := os.Stat(o.Checkpoint); err == nil {
+		lm, err := openModel(o.Checkpoint, o.DataDir)
+		if err != nil {
+			return err
 		}
+		a.apply(lm)
+	} else {
+		if o.DataDir == "" {
+			return fmt.Errorf("gui: model %s not found (start without -m to choose one in the GUI)", o.Checkpoint)
+		}
+		// no checkpoint yet: show a freshly initialised (untrained) model
+		fmt.Fprintf(os.Stderr, "gui: checkpoint %s not found — starting with an UNTRAINED model (use -m to load a trained one)\n", o.Checkpoint)
+		tok, err := bpe.Load(filepath.Join(o.DataDir, data.TokenizerFile))
+		if err != nil {
+			return err
+		}
+		cfg, ok := model.Presets[o.Preset]
+		if !ok {
+			cfg = model.Presets["small"]
+		}
+		cfg.Vocab = tok.VocabSize()
+		m, err := model.New(cfg, 1337)
+		if err != nil {
+			return err
+		}
+		a.apply(&openedModel{path: o.Checkpoint, Loaded: &modelpkg.Loaded{Model: m, Tok: tok, DataDir: o.DataDir,
+			Ckpt: model.Checkpoint{Config: cfg, TokHash: tok.Hash(), DataDir: o.DataDir}}})
+		a.status = "untrained model — open the Training tab and press Start"
 	}
+	a.tab = tabPredict
 	for _, f := range o.SteerFiles {
 		var v *steer.Vector
 		var err error
@@ -225,6 +203,109 @@ func (a *App) load() error {
 	return nil
 }
 
+// openedModel is a model read from disk, ready to be shown.
+type openedModel struct {
+	*modelpkg.Loaded
+	path  string
+	size  int64           // file size
+	steer []*steer.Vector // packaged vectors, in manifest order
+}
+
+// openModel reads everything the GUI needs from a checkpoint or a package.
+// It touches no GUI state, so it can run in the background.
+func openModel(path, dataDir string) (*openedModel, error) {
+	l, err := modelpkg.Load(path, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	lm := &openedModel{Loaded: l, path: path}
+	if st, err := os.Stat(path); err == nil {
+		lm.size = st.Size()
+	}
+	if l.Pkg != nil {
+		for _, s := range l.Pkg.Manifest.Steer {
+			v, err := l.Pkg.SteerVector(s.Name)
+			if err != nil {
+				return nil, err
+			}
+			lm.steer = append(lm.steer, v)
+		}
+	}
+	return lm, nil
+}
+
+// apply makes lm the current model and resets everything that belonged to
+// the previous one. The caller then starts the worker (startWorker).
+func (a *App) apply(lm *openedModel) {
+	a.opts.Checkpoint, a.opts.DataDir = lm.path, lm.DataDir // DataDir is empty for a package without data
+	a.base, a.cfg, a.ck, a.tok, a.pkg = lm.Model, lm.Model.Cfg, lm.Ckpt, lm.Tok, lm.Pkg
+	a.fileSize = lm.size
+	a.an, a.selTok, a.status = nil, -1, ""
+
+	a.temp.Set(0.8)
+	a.topk.Set(40)
+	a.noRepeat.Set(0)
+	prompt := a.opts.Prompt
+	if a.pkg != nil { // the package's recommended settings and first example prompt
+		d := a.pkg.Manifest.Defaults
+		if d.Temperature != nil {
+			a.temp.Set(*d.Temperature)
+		}
+		if d.TopK != nil {
+			a.topk.Set(float32(*d.TopK))
+		}
+		if d.NoRepeat != nil {
+			a.noRepeat.Set(float32(*d.NoRepeat))
+		}
+		if prompt == "" && len(a.pkg.Manifest.Prompts) > 0 {
+			prompt = a.pkg.Manifest.Prompts[0]
+		}
+	}
+	// keep a text the user has written, so models can be compared on it
+	if txt := a.editor.Text(); txt == "" || txt == a.resetPrompt {
+		a.editor.SetText(prompt)
+	}
+	a.resetPrompt = prompt
+
+	// Background jobs of the old tabs may still hold their trainTab/steerTab
+	// and channels, so those are replaced, never reused.
+	a.pred, a.att, a.neur = predictTab{}, attentionTab{}, neuronTab{}
+	a.trn, a.str = &trainTab{}, &steerTab{}
+	a.pred.init(a)
+	a.att.init(a)
+	a.neur.init(a)
+	a.trn.init(a)
+	a.str.init(a)
+	for i, v := range lm.steer { // packaged vectors: switched off, at their recommended strength
+		s := a.pkg.Manifest.Steer[i]
+		it := a.str.addVector(v)
+		it.label = s.Name // the package's short name instead of the set specs
+		if s.Description != "" {
+			it.label += ": " + s.Description
+		}
+		it.on.Value = false
+		if s.Alpha != 0 {
+			it.alpha.Set(s.Alpha)
+		}
+	}
+}
+
+// startWorker starts the inference worker for the current model, replacing
+// the previous one, and requests the first analysis.
+func (a *App) startWorker() {
+	if a.base == nil {
+		return
+	}
+	if a.wk != nil {
+		a.stopGen.Store(true)
+		close(a.wk.reqs) // its remaining results go to a channel nobody reads
+	}
+	a.generating = false
+	a.wk = newWorker(a.tok, a.base.Clone(), a.wake)
+	a.pushSteer()
+	a.retokenize()
+}
+
 func (a *App) wake() {
 	if a.win != nil {
 		a.win.Invalidate()
@@ -232,15 +313,13 @@ func (a *App) wake() {
 }
 
 func (a *App) loop() error {
-	a.wk = newWorker(a.tok, a.base.Clone(), a.wake)
-	a.pushSteer()
-	a.retokenize()
+	a.startWorker()
 	var ops op.Ops
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	go func() {
 		for range tick.C {
-			if a.trn.running() || a.str.rlRunning() {
+			if a.busy.Load() {
 				a.wake()
 			}
 		}
@@ -256,7 +335,9 @@ func (a *App) loop() error {
 			a.drain()
 			a.trn.poll()
 			a.str.poll()
+			a.mod.poll()
 			a.layout(gtx)
+			a.busy.Store(a.trn.running() || a.str.rlRunning())
 			e.Frame(gtx.Ops)
 		}
 	}
@@ -264,6 +345,9 @@ func (a *App) loop() error {
 
 // drain consumes worker results.
 func (a *App) drain() {
+	if a.wk == nil {
+		return
+	}
 	for {
 		select {
 		case r := <-a.wk.out:
@@ -342,6 +426,10 @@ func (a *App) update(gtx layout.Context) {
 			a.tab = i
 		}
 	}
+	if a.base == nil {
+		a.tab = tabModel
+		return
+	}
 	for {
 		ev, ok := a.editor.Update(gtx)
 		if !ok {
@@ -361,7 +449,7 @@ func (a *App) update(gtx layout.Context) {
 		a.stopGen.Store(true)
 	}
 	if a.btnReset.Clicked(gtx) && !a.generating {
-		a.editor.SetText(a.opts.Prompt)
+		a.editor.SetText(a.resetPrompt)
 		a.retokenize()
 	}
 	if a.an != nil {
@@ -379,9 +467,9 @@ func (a *App) update(gtx layout.Context) {
 
 func (a *App) startGen(n int) {
 	a.generating = true
-	a.stopGen.Store(false)
+	a.stopGen = new(atomic.Bool)
 	a.wk.reqs <- workReq{generate: &genReq{prompt: append([]int32(nil), a.tokens...), n: n,
-		opts: a.sampleOpts(), seed: uint64(time.Now().UnixNano()), stop: &a.stopGen}}
+		opts: a.sampleOpts(), seed: uint64(time.Now().UnixNano()), stop: a.stopGen}}
 }
 
 func (a *App) layout(gtx layout.Context) layout.Dimensions {
@@ -392,23 +480,36 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 	}
 	return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		winH := gtx.Constraints.Max.Y
+		promptH := 0 // actual height of the prompt panel
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(a.layoutHeader),
 			spacer(8),
-			layout.Rigid(a.layoutPrompt),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.tab == tabModel {
+					return layout.Dimensions{}
+				}
+				d := a.layoutPrompt(gtx)
+				promptH = d.Size.Y
+				return d
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.tab == tabModel {
+					return layout.Dimensions{}
+				}
 				// leave room for the header, buttons and some tab content
-				return a.promptSplit.Layout(gtx, gtx.Dp(40), winH-gtx.Dp(260))
+				return a.promptSplit.Layout(gtx, promptH, gtx.Dp(40), winH-gtx.Dp(260))
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return material.List(a.th, &a.page).Layout(gtx, 2, func(gtx layout.Context, i int) layout.Dimensions {
 					if i == 0 {
-						if a.tab == tabTrain || a.tab == tabSteer {
+						if a.tab == tabModel || a.tab == tabTrain || a.tab == tabSteer {
 							return layout.Dimensions{}
 						}
 						return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, a.layoutChips)
 					}
 					switch a.tab {
+					case tabModel:
+						return a.mod.layout(gtx)
 					case tabPredict:
 						return a.pred.layout(gtx)
 					case tabAttention:
@@ -431,11 +532,16 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 func (a *App) layoutHeader(gtx layout.Context) layout.Dimensions {
 	var ws []layout.FlexChild
 	for i := range a.tabBtns {
-		i := i
+		if i != tabModel && a.base == nil {
+			break
+		}
 		ws = append(ws, layout.Rigid(toggleBtn(a.th, &a.tabBtns[i], tabNames[i], a.tab == i)))
 	}
 	ws = append(ws, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 		c := a.cfg
+		if a.base == nil {
+			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
+		}
 		info := fmt.Sprintf("%s params · vocab %d · dim %d · %d layers × %d heads · ctx %d",
 			humanInt(c.NumParams()), c.Vocab, c.Dim, c.Layers, c.Heads, c.Ctx)
 		l := label(a.th, 12, info, colMuted)

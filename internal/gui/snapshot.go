@@ -26,13 +26,14 @@ type SnapshotOptions struct {
 // documentation and for checking the GUI without a display).
 func Snapshot(o Options, dir string, size image.Point, so SnapshotOptions) error {
 	gen := so.Gen
-	a := &App{opts: o, selTok: -1}
+	a := &App{opts: o}
 	if err := a.load(); err != nil {
 		return err
 	}
-	a.wk = newWorker(a.tok, a.base.Clone(), func() {})
-	a.pushSteer()
-	a.retokenize()
+	if a.base == nil { // only the Model tab
+		return a.renderTabs(dir, size, 1)
+	}
+	a.startWorker()
 	wait := func(done func() bool) {
 		for !done() {
 			a.handle(<-a.wk.out)
@@ -89,6 +90,11 @@ func Snapshot(o Options, dir string, size image.Point, so SnapshotOptions) error
 		}
 		a.neur.sel = [2]int{l, best}
 	}
+	return a.renderTabs(dir, size, numTabs)
+}
+
+// renderTabs writes the first n tabs as PNG files.
+func (a *App) renderTabs(dir string, size image.Point, n int) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -99,7 +105,7 @@ func Snapshot(o Options, dir string, size image.Point, so SnapshotOptions) error
 	defer win.Release()
 	var ops op.Ops
 	var router input.Router
-	for tab := 0; tab < numTabs; tab++ {
+	for tab := 0; tab < n; tab++ {
 		a.tab = tab
 		// two frames so that widgets relying on the previous frame settle
 		for i := 0; i < 2; i++ {

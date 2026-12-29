@@ -103,7 +103,10 @@ func (w *worker) loop() {
 		drain:
 			for {
 				select {
-				case r2 := <-w.reqs:
+				case r2, ok := <-w.reqs:
+					if !ok { // the model was replaced
+						return
+					}
 					if r2.analyze != nil {
 						toks = r2.analyze
 						continue
