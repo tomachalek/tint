@@ -77,7 +77,16 @@ make cuda                                        # needs the CUDA toolkit (12.8+
   any checkpoint. Generation, steering, RL and the GUI still run on the CPU.
 * The CUDA path is set in the `Makefile` (`CUDA`, `CUDA_ARCH`). `make test-cuda`
   checks every GPU kernel, the forward and backward passes and AdamW against the CPU
-  implementation.
+  implementation. Use the same variables for `make test-cuda` as for `make cuda`.
+* On another machine, override the variables. For example, on a headless server with
+  an H100 and a gcc that is too new for nvcc:
+
+  ```sh
+  make cuda CUDA=/usr/local/cuda CUDA_ARCH=sm_90 NVCCFLAGS="-ccbin g++-14" TAGS=nogui
+  ```
+
+  `TAGS=nogui` leaves out the GUI, so the X11/Wayland development libraries are not
+  needed.
 
 * Big corpora in one command: `cd runs && nohup ./big-train.sh NAME corpus.vert &`
   prepares the data, works out the steps for `EPOCHS` passes and trains `PRESET`

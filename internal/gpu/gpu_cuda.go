@@ -6,11 +6,13 @@
 //
 // All matrices are row-major float32, with the same conventions as
 // kern.Gemm, so GPU results can be checked directly against the CPU code.
+//
+// The CUDA include and library directories come from CGO_CFLAGS and
+// CGO_LDFLAGS, which the Makefile sets from its CUDA variable.
 package gpu
 
 /*
-#cgo CFLAGS: -I/usr/local/cuda-12.9/include
-#cgo LDFLAGS: -L${SRCDIR} -ltintcuda -L/usr/local/cuda-12.9/lib64 -Wl,-rpath,/usr/local/cuda-12.9/lib64 -lcublas -lcudart -lstdc++
+#cgo LDFLAGS: -L${SRCDIR} -ltintcuda -lcublas -lcudart -lstdc++
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 
